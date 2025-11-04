@@ -1,0 +1,57 @@
+from functions import (
+    get_door_possition, 
+    open_door,
+    open_door_half,
+    close_door,
+)
+
+import boot
+from boot import*
+import time
+from machine import deepsleep
+
+from umqtt.simple import MQTTClient
+
+# Adjust these to match your broker settings
+
+print("We are in main.py", "the received_message is:", boot.received_message )
+mqtt_send(f"We are in main.py , the received_message is: {boot.received_message}               main.py      Line 18" )
+#calibrate_door()
+if boot.received_message =="close":
+    print("Clossing...")
+    mqtt_send("Closing...             main.py  Line 22")
+    close_door()
+    mqtt_send('Closed                   main.py      Line   24')
+    
+elif boot.received_message == "open":
+    print("Openning...")
+    mqtt_send("Openning...             main.py          Line 28")
+    open_door()
+    set_door_possition("opened")
+    mqtt_send('Opened                      main.py           Line 30')
+    
+elif boot.received_message  == "open_half":
+    print("openning...")
+    mqtt_send("Openning Half...                       main.py              Line 33")
+    open_door_half()
+    mqtt_send('Opened-Half                             main.py                  Line 35')
+elif boot.received_message =="calibrate":
+    print("Calibratting..")
+    mqtt_send("Calibratting...                           Main.py                    Line 38")
+    close_door()
+    mqtt_send('Calibrated                               Main.py                      Line 40 ')
+    
+else:
+    print("unknown command")
+    mqtt_send(f"Unknown command:   {boot.received_message}                         main.py             Line 44")
+    
+#time.sleep(5)
+print("going to sleep for 40 secs")
+if boot.sleep_time_ms>0:
+     print("Going to sleep:", boot.sleep_time_ms, "milliseconds")
+     mqtt_send(f"Going to sleep   {boot.sleep_time_ms}    milliseconds                  main.py               Line 50")
+     deepsleep(boot.sleep_time_ms)
+
+    
+
+

@@ -1,0 +1,229 @@
+from machine import Pin
+from time import sleep
+
+
+
+
+from machine import deepsleep, Pin, WDT
+import time
+from umqtt.simple import MQTTClient
+import network
+import esp32
+import machine
+
+
+
+# Turn on both relay pins at start up:
+relay1=Pin(20, Pin.OUT)
+relay1.on()
+relay2=Pin(21, Pin.OUT)
+relay2.on()
+
+
+
+
+
+
+#Whatchdog init:
+wdt = WDT(timeout=100000)
+
+# If these are in milliseconds, consider naming them more explicitly
+sleep_time_ms = 60  # 60 seconds
+
+# Bring in your custom functions
+from functions import (
+    get_door_possition, 
+    open_door,
+    open_door_half,
+    close_door,
+)
+
+def wifi_connect(ssid="RPMOLDOVA_EXT", password="Mi22021987"):
+    """
+    Connect to Wi-Fi, with a basic wait loop and an optional timeout.
+    """
+    station = network.WLAN(network.STA_IF)
+    station.active(True)
+
+    if station.isconnected():
+        print("Already connected. Network config:", station.ifconfig())
+        return
+    
+    print("Connecting to network...")
+    station.connect(ssid, password)
+
+    # Optional: Add a timeout for the connection
+    timeout = 10  # seconds
+    start_time = time.time()
+    while not station.isconnected():
+        if time.time() - start_time > timeout:
+            print("Failed to connect within timeout.")
+            return
+        time.sleep(0.5)
+    
+    print("Connected. Network config:", station.ifconfig())
+
+def mqtt_send(message):
+    """
+    Connect to MQTT, publish a message, then disconnect.
+    """
+    MQTT_BROKER    = "10.0.1.142"
+    MQTT_PORT      = 1883
+    MQTT_TOPIC     = "coop2/door/status"
+    MQTT_CLIENTID  = "coop2_door_client"
+    MQTT_USER      = "mic1230"
+    MQTT_PASSWORD  = "22021987"
+
+    try:
+        client = MQTTClient(MQTT_CLIENTID, MQTT_BROKER, port=MQTT_PORT, 
+                            user=MQTT_USER, password=MQTT_PASSWORD)
+        client.connect()
+        client.publish(MQTT_TOPIC, message)
+        client.disconnect()
+    except Exception as e:
+        print("Error during MQTT send:", e)
+
+# Connect to Wi-Fi
+wifi_connect("RPMOLDOVA_EXT", "Mi22021987")
+mqtt_send("Connected to Wifi and mqtt server            boot.py         Line 82")
+
+################## Wake Button / Close_Open Door ######################
+# open_pin  = 32
+# close_pin = 33
+# 
+# pin1 = Pin(open_pin,  Pin.IN, Pin.PULL_DOWN)
+# pin2 = Pin(close_pin, Pin.IN, Pin.PULL_DOWN)
+# 
+# esp32.wake_on_ext1(pins=(pin1, pin2), level=esp32.WAKEUP_ANY_HIGH)
+# 
+# # Check door control pins
+# if pin1.value() and pin2.value():
+#     print("Opening door half")
+#     mqtt_send("Opening door half")
+#     open_door_half()
+#     print("Opened door half")
+#     mqtt_send("Opened door half")
+#     deepsleep(sleep_time_ms)
+# 
+# elif pin1.value():
+#     print("Opening door")
+#     mqtt_send("Opening door")
+#     open_door()
+#     mqtt_send("Opened door")
+#     time.sleep(0.1)
+#     print("Opened the door. Going to sleep.")
+#     deepsleep(sleep_time_ms)
+# 
+# elif pin2.value():
+#     print("Closing door")
+#     mqtt_send("Closing door")
+#     close_door()
+#     time.sleep(0.1)
+#     print("Closed the door. Going to sleep.")
+#     mqtt_send("Closed door")
+#     deepsleep(sleep_time_ms)
+
+##############################End#####################################
+
+# MQTT configuration
+MQTT_BROKER    = "10.0.1.142"
+MQTT_PORT      = 1883
+MQTT_TOPIC     = "coop2/door"
+MQTT_CLIENT_ID = "coop2_door_client"
+MQTT_USER      = "mic1230"
+MQTT_PASSWORD  = "22021987"
+
+received_message = None
+
+# Callback function to handle incoming messages
+def mqtt_callback(topic, msg):
+    global received_message
+    topic_str = topic.decode()
+    msg_str   = msg.decode()
+    print("Received message from topic {}: {}".format(topic_str, msg_str))
+    received_message = msg_str
+    # For debugging
+    print("The received_message: {} and the door position is: {}".format(
+        received_message, get_door_possition()
+    ))
+
+# Connect to MQTT and set up the subscription
+client = MQTTClient(
+    client_id=MQTT_CLIENT_ID,
+    server=MQTT_BROKER,
+    user=MQTT_USER,
+    password=MQTT_PASSWORD,
+    port=MQTT_PORT
+)
+
+client.set_callback(mqtt_callback)
+client.connect()
+print("Connected to MQTT broker.")
+client.subscribe(MQTT_TOPIC, 1)
+print("Subscribed to topic:", MQTT_TOPIC)
+mqtt_send(f"Subscribed to topic: {MQTT_TOPIC}(boot.py/Line:157)")
+
+try:
+    max_attempts = 5  # seconds
+    while max_attempts > 0:
+        client.check_msg()  # Checks for a new message
+        if received_message is not None:
+            # We got something
+            break
+        time.sleep(1)
+        max_attempts -= 1
+
+    # Only process if we actually have a message
+    if received_message is not None:
+        # If the message is "key:value" for the sleep time
+        if ":" in received_message:
+            try:
+                key, value = received_message.split(":")
+                if key == "sleep_time":
+                    sleep_time_ms = int(value)  # reassign global var
+                    print("Updated sleep_time to {} ms".format(sleep_time_ms))
+                    mqtt_send("Updated sleep_time to {} ms                  (boot.py, Line 178)".format(sleep_time_ms))
+                    
+            except ValueError:
+                print("Invalid key:value format. Got:", received_message)
+                mqtt_send(f"Invalid key:value format. Got: {received_message}             (boot.py, Line 182)")
+
+        # If the message is a digit, interpret it
+        if received_message.isdigit():
+            val = int(received_message)
+            if 0 <= val < 33:
+                received_message = "close"
+            elif 33 <= val < 66:
+                received_message = "open_half"
+            elif 66 <= val <= 100:
+                received_message = "open"
+
+        # Compare the message we received to the door position
+        if received_message == get_door_possition():
+            print("No new door action needed. We got:", received_message)
+            mqtt_send(f"No new door action needed. We got: {received_message}          (boot.py          Line 197)")
+            received_message = None
+            print("Going to sleep for {} ms".format(sleep_time_ms))
+            mqtt_send(("Going to sleep for {} ms                   boot.py  Line 200".format(sleep_time_ms)))
+            if sleep_time_ms>0:
+               client.disconnect()
+               time.sleep(0.1)
+               deepsleep(sleep_time_ms)
+        else:
+            # Different message than the current door position
+            print("Received a different door command. Proceeding to main.py")
+            mqtt_send("Received a different door command. Proceeding to main.py            boot.py      Line 208")
+    else:
+        print("No message received at all within the wait period.")
+        mqtt_send ("No message received at all within the wait period.                              boot.py         Line 211")
+
+    client.disconnect()
+
+except Exception as e:
+    print("Exiting due to exception:", e)
+    mqtt_send(f"Exiting due to exception: {e}                           boot.py           Line 217")
+    try:
+        client.disconnect()
+    except:
+        pass
+wdt.feed()

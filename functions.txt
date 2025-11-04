@@ -1,0 +1,83 @@
+#Imports
+from machine import Pin
+from time import sleep
+
+
+relay1=Pin(20, Pin.OUT)
+relay1.on()
+relay2=Pin(21, Pin.OUT)
+relay2.on()
+#Functions:
+
+# deal with permanent var state
+def set_door_possition(x):
+    f=open("door.txt","w")
+    f.write(x)
+    f.close()
+    
+#set_door_possition("opened")   
+def get_door_possition():
+    f=open("door.txt",'r')
+    i=f.readline()
+    f.close()
+    return i
+  ###############################  
+
+
+def  open_door():
+    if get_door_possition()=='closed':
+        relay1.off()   
+        sleep(15)
+        relay1.on()
+        set_door_possition('opened') 
+        print(f"Door possition: {get_door_possition()}")
+        return get_door_possition()
+    elif get_door_possition()=='opened_half':
+        relay1.off()
+        sleep(16)
+        relay1.on
+        set_door_possition('opened') 
+        print(f"Door possition: {get_door_possition()}")
+        return get_door_possition()
+    else:
+        print('Door is allready fully opened!!!')
+        
+
+def open_door_half():
+    print(get_door_possition())
+    if get_door_possition()=="opened":
+        relay2.off()
+        sleep(16)
+        relay2.on()
+        set_door_possition('opened_half')
+        print("Door Opened Halfway")
+    elif  get_door_possition()=='closed':
+        relay1.off()
+        sleep(16)
+        relay1.on()   
+        set_door_possition("opened_half")
+        print(f"Door Possition: {get_door_possition()}")
+    else:
+        print("Door allready opened halfway")
+    
+def  close_door():
+    if get_door_possition() == "opened_half":
+         relay2.off()
+         sleep(16)
+         relay2.on()
+         set_door_possition("closed")
+         print("Door Closed")
+         return get_door_possition()
+    elif get_door_possition() == "opened":
+         relay2.off()
+         sleep(15)
+         relay2.off()
+         set_door_possition("closed")
+         print("Door Closed")
+         return get_door_possition()
+    else:
+        return get_door_possition()
+        
+   
+    
+    

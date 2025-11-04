@@ -1,0 +1,335 @@
+# This is a single-file version (boot.py) that includes everything from your original
+# boot.py, main.py, and functions.py. This way, MicroPython only requires this file.
+#
+# For typical usage:
+#   - The device will run boot.py at boot.
+#   - Because you no longer have main.py or functions.py, you only need this file on the device.
+#
+# NOTE: The watchdog, deep sleep, and other hardware interactions remain mostly the same.
+#       You might want to feed the watchdog more often if your code can take longer.
+#
+################################################################################
+# Imports
+################################################################################
+
+from machine import deepsleep, Pin, WDT
+import time
+import network
+import esp32
+import machine
+
+# For MQTT:
+from umqtt.simple import MQTTClient
+
+################################################################################
+# Hardware Setup
+################################################################################
+
+# Turn on both relay pins at start-up
+relay1 = Pin(20, Pin.OUT)
+relay1.on()
+relay2 = Pin(21, Pin.OUT)
+relay2.on()
+
+# Watchdog init (e.g., 100 seconds)
+wdt = WDT(timeout=100_000)
+
+# Default sleep time (milliseconds). If you store a new value using MQTT, it changes.
+sleep_time_ms = 60_000  # 60 seconds by default
+
+################################################################################
+# Functions for door control and state
+################################################################################
+
+def set_door_position(pos):
+    """
+    Save door position in a small text file.
+    """
+    try:
+        with open("door.txt", "w") as f:
+            f.write(pos)
+    except Exception as e:
+        print("Error writing door position:", e)
+
+
+def get_door_position():
+    """
+    Read door position from the text file. Default to 'closed' if missing.
+    """
+    try:
+        with open("door.txt", "r") as f:
+            state = f.readline().strip()
+        return state if state else "closed"
+    except OSError:
+        # If file doesn't exist or can't be read, assume closed
+        return "opened"
+
+
+def open_door():
+    """
+    Fully open the door from 'closed' or 'opened_half'.
+    """
+    current = get_door_position()
+    if current == 'closed':
+        relay1.off()
+        time.sleep(15)  # time to fully open from closed
+        relay1.on()
+        set_door_position('opened')
+        print(f"Door position: {get_door_position()}")
+        return get_door_position()
+    elif current == 'opened_half':
+        relay1.off()
+        time.sleep(16)  # a bit extra time to go from half to open
+        relay1.on()
+        set_door_position('opened')
+        print(f"Door position: {get_door_position()}")
+        return get_door_position()
+    else:
+        print('Door is already fully opened.')
+        return current
+
+
+def open_door_half():
+    """
+    Partially open the door (halfway) from either 'closed' or 'opened'.
+    """
+    current = get_door_position()
+    print("Current door position:", current)
+    if current == "opened":
+        # Move from opened to opened_half
+        relay2.off()
+        time.sleep(16)
+        relay2.on()
+        set_door_position('opened_half')
+        print("Door opened halfway.")
+    elif current == 'closed':
+        relay1.off()
+        time.sleep(16)
+        relay1.on()
+        set_door_position("opened_half")
+        print(f"Door position: {get_door_position()}")
+    else:
+        print("Door is already halfway open (or not supported state).")
+
+
+def close_door():
+    """
+    Close the door from either 'opened' or 'opened_half'.
+    """
+    current = get_door_position()
+    if current == "opened_half":
+        relay2.off()
+        time.sleep(16)
+        relay2.on()
+        set_door_position("closed")
+        print("Door closed.")
+        return get_door_position()
+    elif current == "opened":
+        relay2.off()
+        time.sleep(15)
+        relay2.on()
+        set_door_position("closed")
+        print("Door closed.")
+        return get_door_position()
+    else:
+        print("Door is already closed.")
+        return current
+
+################################################################################
+# Wi-Fi and MQTT Setup
+################################################################################
+
+def wifi_connect(ssid="RPMOLDOVA_EXT", password="Mi22021987"):
+    """
+    Connect to Wi-Fi, with a basic wait loop and an optional timeout.
+    """
+    station = network.WLAN(network.STA_IF)
+    station.active(True)
+
+    if station.isconnected():
+        print("Already connected. Network config:", station.ifconfig())
+        return
+
+    print("Connecting to network...")
+    station.connect(ssid, password)
+
+    # Optional: Add a timeout for the connection
+    timeout = 10  # seconds
+    start_time = time.time()
+    while not station.isconnected():
+        if time.time() - start_time > timeout:
+            print("Failed to connect within timeout.")
+            return
+        time.sleep(0.5)
+
+    print("Connected. Network config:", station.ifconfig())
+
+
+def mqtt_send(message):
+    """
+    Connect to MQTT, publish a message, then disconnect.
+    """
+    MQTT_BROKER = "10.0.1.142"
+    MQTT_PORT = 1883
+    MQTT_TOPIC = "coop2/door/status"
+    MQTT_CLIENTID = "coop2_door_client"
+    MQTT_USER = "mic1230"
+    MQTT_PASSWORD = "22021987"
+
+    try:
+        client = MQTTClient(MQTT_CLIENTID, MQTT_BROKER, port=MQTT_PORT, 
+                            user=MQTT_USER, password=MQTT_PASSWORD)
+        client.connect()
+        client.publish(MQTT_TOPIC, message)
+        client.disconnect()
+    except Exception as e:
+        print("Error during MQTT send:", e)
+
+################################################################################
+# Boot process starts here
+################################################################################
+
+# Connect to Wi-Fi
+wifi_connect("RPMOLDOVA_EXT", "Mi22021987")
+mqtt_send("Connected to Wi-Fi and MQTT server (boot.py)")
+
+# MQTT configuration to receive door commands
+MQTT_BROKER = "10.0.1.142"
+MQTT_PORT = 1883
+MQTT_TOPIC = "coop2/door"
+MQTT_CLIENT_ID = "coop2_door_client"
+MQTT_USER = "mic1230"
+MQTT_PASSWORD = "22021987"
+
+received_message = None
+
+# Callback function to handle incoming messages
+def mqtt_callback(topic, msg):
+    global received_message
+    topic_str = topic.decode()
+    msg_str = msg.decode()
+    print("Received message from topic {}: {}".format(topic_str, msg_str))
+    received_message = msg_str
+    print("Received_message:", received_message, "| Current door:", get_door_position())
+
+# Connect to MQTT and subscribe
+client = MQTTClient(
+    client_id=MQTT_CLIENT_ID,
+    server=MQTT_BROKER,
+    user=MQTT_USER,
+    password=MQTT_PASSWORD,
+    port=MQTT_PORT
+)
+
+client.set_callback(mqtt_callback)
+try:
+    client.connect()
+    print("Connected to MQTT broker.")
+    client.subscribe(MQTT_TOPIC, 1)
+    print("Subscribed to topic:", MQTT_TOPIC)
+    mqtt_send(f"Subscribed to topic: {MQTT_TOPIC} (boot.py)")
+except Exception as e:
+    print("Error connecting/subscribing to MQTT:", e)
+
+# Wait for a command, up to 5 seconds total (1 second intervals)
+max_attempts = 5
+while max_attempts > 0:
+    client.check_msg()  # Checks for a new message
+    if received_message is not None:
+        break
+    time.sleep(1)
+    max_attempts -= 1
+
+# If we have a message, parse it
+if received_message:
+    # If the message is "key:value" for the sleep time
+    if ":" in received_message:
+        try:
+            key, value = received_message.split(":")
+            if key == "sleep_time":
+                sleep_time_ms = int(value)
+                print("Updated sleep_time to", sleep_time_ms, "ms")
+                mqtt_send(f"Updated sleep_time to {sleep_time_ms} ms (boot.py)")
+        except ValueError:
+            print("Invalid key:value format. Got:", received_message)
+            mqtt_send(f"Invalid key:value format: {received_message} (boot.py)")
+
+    # If the message is a digit, interpret it as a 0-100 range
+    if received_message.isdigit():
+        val = int(received_message)
+        if 0 <= val < 33:
+            received_message = "close"
+        elif 33 <= val < 66:
+            received_message = "open_half"
+        elif 66 <= val <= 100:
+            received_message = "open"
+
+    # Decide what to do next
+    if received_message == get_door_position():
+        # If the door is already in that state, do nothing
+        print("No new door action needed. Already:", received_message)
+        mqtt_send(f"No new door action needed. Already: {received_message} (boot.py)")
+        received_message = None
+        print("Going to sleep for", sleep_time_ms, "ms")
+        mqtt_send(f"Going to sleep for {sleep_time_ms} ms (boot.py)")
+        if sleep_time_ms > 0:
+            client.disconnect()
+            time.sleep(0.1)
+            deepsleep(sleep_time_ms)
+    else:
+        # We have a valid command that differs from the door state.
+        print("Handling new door command:", received_message)
+        mqtt_send(f"Handling new door command: {received_message} (boot.py)")
+
+        # run the logic we had in main.py
+        if received_message == "close":
+            print("Closing...")
+            mqtt_send("Closing... (boot.py)")
+            close_door()
+            mqtt_send("Closed (boot.py)")
+
+        elif received_message == "open":
+            print("Opening...")
+            mqtt_send("Opening... (boot.py)")
+            open_door()
+            set_door_position("opened")
+            mqtt_send("Opened (boot.py)")
+
+        elif received_message == "open_half":
+            print("Opening halfway...")
+            mqtt_send("Opening halfway... (boot.py)")
+            open_door_half()
+            mqtt_send("Opened half (boot.py)")
+
+        elif received_message == "calibrate":
+            print("Calibrating...")
+            mqtt_send("Calibrating... (boot.py)")
+            close_door()
+            mqtt_send("Calibrated (boot.py)")
+
+        else:
+            # unknown command
+            print("Unknown command:", received_message)
+            mqtt_send(f"Unknown command: {received_message} (boot.py)")
+
+# If no message was received, or we've already handled it
+else:
+    print("No message received.")
+    mqtt_send("No message received. (boot.py)")
+
+# Finish: go to deep sleep if needed
+print("Going to sleep for", sleep_time_ms, "ms")
+mqtt_send(f"Going to sleep for {sleep_time_ms} ms (boot.py)")
+
+try:
+    client.disconnect()
+except:
+    pass
+
+time.sleep(0.1)
+
+if sleep_time_ms > 0:
+    deepsleep(sleep_time_ms)
+
+# If you are not sleeping, you might want wdt.feed() in a loop,
+# but typically, the device goes to deep sleep.
